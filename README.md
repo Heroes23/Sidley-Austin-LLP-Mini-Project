@@ -48,23 +48,35 @@ Drop rows with null `facts` or null label before train.
 
 ## Azure Databricks standup (first time)
 
-Official walkthrough: [Create an Azure Databricks workspace](https://learn.microsoft.com/en-us/azure/databricks/getting-started/).
+**Recommended:** provision the workspace with Terraform (quota-safe defaults). Portal “default” cluster sizes are what usually trip trial **vCPU quotas**, even when you avoid serverless.
+
+→ Full beginner guide + copy-paste HCL: **[Terraform.md](Terraform.md)**
+
+Quota rule of thumb: check **Subscriptions → Usage + quotas** for your region *before* starting a cluster. Single-node `Standard_DS3_v2` needs ~4 DS-family vCPU. Multi-worker `TorchDistributor(local_mode=False)` needs more — if you are under ~6 free vCPU, stay single-node and use `local_mode=True` (document that choice).
 
 ![Databricks standup flow](images/databricks_standup.jpg)
 
-1. **Azure Portal** → Create resource → **Azure Databricks** workspace. Prefer **Premium** (Unity Catalog + Model Serving). Pick region that supports Model Serving.
-2. Open the workspace URL from the resource blade. Sign in with Azure AD.
-3. **Unity Catalog:** create a catalog + schema for this project (e.g. `sidley_demo.litigation`). If UC blocked in your trial, note workspace Model Registry as fallback in your write-up.
-4. **Compute → Create cluster**
-   - Databricks **Runtime ML** (includes Spark, MLflow, PyTorch).
-   - **Workers ≥ 2** so `TorchDistributor(local_mode=False)` is meaningful. Single-node OK only for a smoke test (`local_mode=True`).
-   - GPU optional — CPU fine for EmbeddingBag / tiny encoder.
-   - Auto-termination on (save cost).
-5. **Create notebook** (Python) → attach cluster.
-6. **Auth / secrets (if using Kaggle in-cluster)**
+### After the workspace exists (Terraform or portal)
+
+1. Open the workspace URL → sign in with Azure AD.
+2. **Unity Catalog:** create a catalog + schema for this project (e.g. `sidley_demo.litigation`). If UC blocked in your trial, note workspace Model Registry as fallback in your write-up.
+3. **Compute → Create cluster** (classic, not serverless) using the [quota-safe recipe](Terraform.md#cluster-recipe-ui--quota-safe):
+   - Databricks **Runtime ML** (Spark, MLflow, PyTorch).
+   - Default: **single node**, **`Standard_DS3_v2`**, auto-termination **30 min**, no GPU.
+   - Prefer **driver + ≥2 workers** only when Usage + quotas shows enough family vCPU for `TorchDistributor(local_mode=False)`. Otherwise single-node + `local_mode=True` is acceptable — say so in the write-up.
+4. **Create notebook** (Python) → attach cluster.
+5. **Auth / secrets (if using Kaggle in-cluster)**
    - User Settings → generate PAT if you use CLI/API later.
    - `databricks secrets create-scope kaggle` then put `username` / `key` (or use UI). Read with `dbutils.secrets.get`.
-7. **Sanity check:** run `spark.range(10).count()` and `import mlflow, torch; print(mlflow.__version__, torch.__version__)`.
+6. **Sanity check:** run `spark.range(10).count()` and `import mlflow, torch; print(mlflow.__version__, torch.__version__)`.
+
+### Portal fallback (if you skip Terraform)
+
+Official walkthrough: [Create an Azure Databricks workspace](https://learn.microsoft.com/en-us/azure/databricks/getting-started/).
+
+1. Azure Portal → Create resource → **Azure Databricks** → **Premium**, region with Model Serving + free DS-family quota.
+2. Same cluster SKU as above — do **not** accept a large multi-worker default if quota is tight.
+3. Continue from “After the workspace exists”.
 
 Stuck on portal IAM? Workspace Contributor on the Databricks resource + ability to create clusters is enough for this mini project.
 
@@ -104,10 +116,10 @@ def train_fn():
     # train loop; rank 0 only: mlflow.log_* + mlflow.pytorch.log_model(...)
     ...
 
-# Multi-worker cluster:
+# Multi-worker cluster (needs driver + ≥2 workers and enough vCPU quota):
 TorchDistributor(num_processes=2, local_mode=False, use_gpu=False).run(train_fn)
 
-# Single-node smoke:
+# Single-node / tight quota (document this in the design note):
 # TorchDistributor(num_processes=2, local_mode=True, use_gpu=False).run(train_fn)
 ```
 
@@ -153,7 +165,7 @@ TorchDistributor(num_processes=2, local_mode=False, use_gpu=False).run(train_fn)
 |:----------|:-----|:-------|
 | Databricks standup | Can’t run Spark | Cluster + notebook + secrets/data path documented |
 | Phase A | Pandas-only “Spark” | Real Spark DF + MLlib pipeline + MLflow metrics |
-| Phase B | Single-process script only | `TorchDistributor` multi-process; rank-0 MLflow PyTorch log |
+| Phase B | Single-process script only | `TorchDistributor` multi-process (multi-worker or documented `local_mode=True` under quota); rank-0 MLflow PyTorch log |
 | Phase C | Model file on disk only | Registered + Serving endpoint returns predictions |
 | Judgment | Chases accuracy only | Compares A vs B; names bias / “not legal advice” |
 
